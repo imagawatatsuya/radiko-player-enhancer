@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'radiko-player-enhance
 const key = 'radiko_skip_panel_position_v1';
 const optsKey = 'radiko_skip_options_v1';
 
-function fixture(saved = null) {
+function fixture(saved = null, theme = null) {
     const dom = new JSDOM('<!doctype html><div id="stream-player"><a class="play-radio btn--play">play</a></div>',
         { url: 'https://radiko.test/', runScripts: 'outside-only' });
     const w = dom.window, d = w.document;
@@ -35,6 +35,7 @@ function fixture(saved = null) {
     };
     w.localStorage.setItem(optsKey, JSON.stringify({ autoPlay:false, rememberVolume:false, keyboardEnabled:true }));
     if (saved !== null) w.localStorage.setItem(key, saved);
+    if (theme !== null) w.localStorage.setItem('radiko_skip_panel_theme_v1', theme);
     const knob = { length:1, is:()=>false, position:()=>({left:400}), css:()=>{} };
     w.unsafeWindow = w;
     w.$ = () => ({ length:1, find:()=>knob, width:()=>900 });
@@ -180,5 +181,73 @@ test('dock survives player replacement and malformed storage falls back safely',
         await Promise.resolve();
         assert.equal(f.panel.parentNode.id,'stream-player');
         assert.equal(f.d.querySelectorAll('.my-skip-buttons').length,1);
+    } finally {f.close();}
+});
+
+test('theme is independent, persisted, invalid value defaults to auto', () => {
+    const f=fixture(null,'invalid'); let g;
+    try {
+        const select=f.panel.querySelector('.my-skip-theme-select');
+        assert.equal(select.value,'auto');
+        assert.equal(f.panel.dataset.theme,'auto');
+        const options=f.w.localStorage.getItem(optsKey);
+        select.value='dark';
+        select.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+        assert.equal(f.panel.dataset.theme,'dark');
+        assert.equal(f.w.localStorage.getItem(optsKey),options);
+        g=fixture(null,f.w.localStorage.getItem('radiko_skip_panel_theme_v1'));
+        assert.equal(g.panel.dataset.theme,'dark');
+        g.panel.querySelector('.my-skip-setting-button').click();
+        assert.equal(g.d.querySelector('dialog').dataset.theme,'dark');
+    } finally {f.close();if(g)g.close();}
+});
+
+test('native controls preserve Space and arrow behavior; seek buttons have meaningful names', () => {
+    const f=fixture();
+    try {
+        const buttons=[...f.panel.querySelectorAll('.my-skip-button')];
+        assert.equal(buttons[0].getAttribute('aria-label'),'5分戻る');
+        assert.equal(buttons[9].getAttribute('aria-label'),'5分進む');
+        assert.equal(f.panel.getAttribute('role'),'group');
+        for(const el of [buttons[0],f.panel.querySelector('.my-skip-theme-select'),f.d.querySelector('.play-radio')]){
+            const e=new f.w.KeyboardEvent('keydown',{key:' ',bubbles:true,cancelable:true});
+            el.dispatchEvent(e);
+            assert.equal(e.defaultPrevented,false);
+        }
+        f.keyboard(f.panel.querySelector('.my-skip-theme-select'),'ArrowDown');
+        assert.equal(f.play(),0);
+        assert.equal(f.seek(),0);
+        f.keyboard(f.d.body,' ');
+        assert.equal(f.play(),1);
+    } finally {f.close();}
+});
+
+test('settings dialog labels, focus wrapping, Escape, save and shortcut isolation', () => {
+    const f=fixture();
+    try {
+        const opener=f.panel.querySelector('.my-skip-setting-button');
+        opener.focus(); opener.click();
+        const dialog=f.d.querySelector('dialog');
+        const first=dialog.querySelector('input');
+        const last=dialog.querySelector('.my-skip-save-button');
+        assert.equal(dialog.getAttribute('aria-labelledby'),'my-skip-modal-title');
+        assert.equal(dialog.getAttribute('aria-modal'),'true');
+        assert.equal(f.d.activeElement,first);
+        assert.ok([...dialog.querySelectorAll('select')].every(el=>el.getAttribute('aria-label')));
+        assert.ok([...dialog.querySelectorAll('.my-skip-small-button')].every(el=>el.getAttribute('aria-label')));
+        f.keyboard(first,'Tab',true);
+        assert.equal(f.d.activeElement,last);
+        f.keyboard(last,'Tab');
+        assert.equal(f.d.activeElement,first);
+        f.keyboard(f.d.body,'ArrowLeft');
+        f.keyboard(last,' ');
+        assert.equal(f.seek(),0);
+        assert.equal(f.play(),0);
+        f.keyboard(first,'Escape');
+        assert.equal(f.d.querySelector('dialog'),null);
+        assert.equal(f.d.activeElement,opener);
+        opener.click();
+        f.d.querySelector('.my-skip-save-button').click();
+        assert.equal(f.d.activeElement,opener);
     } finally {f.close();}
 });

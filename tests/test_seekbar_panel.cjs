@@ -10,7 +10,7 @@ const key = 'radiko_seek_panel_position_v1';
 const firstKey = 'radiko_skip_panel_position_v1';
 const hostId = 'radiko-seek-enhancer-host-v44';
 
-function fixture(saved = null, firstPosition = null) {
+function fixture(saved = null, firstPosition = null, theme = null) {
     const dom = new JSDOM('<!doctype html><div id="stream-player"><p class="live-detail__play"><a class="play-radio btn--play" data-elabel="play">play</a></p><audio></audio></div>',
         { url: 'https://radiko.test/', runScripts: 'outside-only' });
     const w = dom.window, d = w.document;
@@ -40,6 +40,7 @@ function fixture(saved = null, firstPosition = null) {
     w.unsafeWindow=w;
     if(saved!==null) w.localStorage.setItem(key,saved);
     if(firstPosition!==null) w.localStorage.setItem(firstKey,firstPosition);
+    if(theme!==null) w.localStorage.setItem('radiko_seek_panel_theme_v1',theme);
     const ticks=[];
     w.setInterval=f=>{ticks.push(f);return ticks.length;};
     w.clearInterval=()=>{};
@@ -178,5 +179,45 @@ test('invalid storage falls back and both enabled cannot double-register shortcu
         assert.equal(f.w.__radikoEnhancerActive,'seekbar-controller');
         f.keyboard(f.d.body,'ArrowRight');
         assert.equal(f.audio.currentTime,310);
+    } finally {f.close();}
+});
+
+test('theme is persisted independently and restored on SPA recreation',()=>{
+    const f=fixture(null,null,'invalid'); let g;
+    try {
+        const theme=()=>f.host().shadowRoot.querySelector('.theme-select');
+        assert.equal(theme().value,'auto');
+        assert.equal(f.host().dataset.theme,'auto');
+        f.w.localStorage.setItem('radiko_skip_panel_theme_v1','light');
+        theme().value='dark';
+        theme().dispatchEvent(new f.w.Event('change',{bubbles:true}));
+        assert.equal(f.host().dataset.theme,'dark');
+        assert.equal(f.w.localStorage.getItem('radiko_skip_panel_theme_v1'),'light');
+        f.host().remove();
+        f.tick();
+        assert.equal(theme().value,'dark');
+        g=fixture(null,null,f.w.localStorage.getItem('radiko_seek_panel_theme_v1'));
+        assert.equal(g.host().dataset.theme,'dark');
+    } finally {f.close();if(g)g.close();}
+});
+
+test('Shadow DOM native controls do not trigger global playback/seek shortcuts',()=>{
+    const f=fixture();
+    try {
+        const root=f.host().shadowRoot;
+        const buttons=[...root.querySelectorAll('button')].filter(b=>!b.className);
+        assert.equal(root.querySelector('.box').getAttribute('role'),'group');
+        assert.equal(buttons[0].getAttribute('aria-label'),'60秒戻る');
+        assert.equal(buttons[5].getAttribute('aria-label'),'60秒進む');
+        for(const el of [buttons[0],root.querySelector('.theme-select'),f.d.querySelector('.play-radio')]){
+            const e=new f.w.KeyboardEvent('keydown',{key:' ',code:'Space',composed:true,bubbles:true,cancelable:true});
+            el.dispatchEvent(e);
+            assert.equal(e.defaultPrevented,false);
+        }
+        f.keyboard(root.querySelector('.theme-select'),'ArrowDown');
+        assert.equal(f.play(),0);
+        assert.equal(f.audio.currentTime,300);
+        f.keyboard(f.d.body,'Process','Space');
+        assert.equal(f.play(),1);
     } finally {f.close();}
 });

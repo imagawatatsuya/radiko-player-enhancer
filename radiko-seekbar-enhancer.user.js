@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         radiko シークバー拡張（6ボタン）
 // @namespace    http://tampermonkey.net/
-// @version      4.5.0
+// @version      4.6.0
 // @description  ±10/30/60秒、ホイール、矢印キー、Spaceでradiko公式の再生/停止ボタンを直接操作。radiko本体DOM/CSSを極力変更しない安全版
 // @match        https://radiko.jp/*
 // @grant        unsafeWindow
@@ -26,6 +26,8 @@
     const STEP_XLARGE = 60;
     const attachedBars = new WeakSet();
     const POSITION_KEY = 'radiko_seek_panel_position_v1';
+    const THEME_KEY = 'radiko_seek_panel_theme_v1';
+    let panelTheme = readTheme();
     let panelPosition = readPanelPosition();
     let panelDrag = null;
     let previousPanel = null;
@@ -40,11 +42,9 @@
         return Math.min(max, Math.max(min, v));
     }
 
-    function isEditableTarget(el) {
-        return !!el && (
-            el.isContentEditable ||
-            /^(INPUT|TEXTAREA|SELECT)$/i.test(el.tagName || '')
-        );
+    function isInteractiveTarget(el) {
+        return !!el && (el.isContentEditable || el.matches?.(
+            'button, a, input, textarea, select, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="slider"], [role="textbox"], [role="combobox"], [role="checkbox"], [role="menuitem"], [role="radio"], [role="tab"], [role="switch"], [role="listbox"]'));
     }
 
     // 読み取り専用。radiko側のstyle/class/data属性は変更しない。
@@ -465,21 +465,17 @@
     }
 
     function onKeydown(e) {
-        if (panelDrag || e.composedPath().some(el =>
-            el.classList?.contains('drag-handle') ||
-            el.classList?.contains('position-reset'))) return;
+        if (panelDrag || e.defaultPrevented || e.composedPath().some(isInteractiveTarget)) return;
         if (e.altKey || e.ctrlKey || e.metaKey) return;
 
         // IME ON/OFF・変換状態に依存しない物理キー判定。
         if (e.code === 'Space') {
-            if (isEditableTarget(e.target)) return;
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) togglePlayback();
             return;
         }
 
-        if (isEditableTarget(e.target)) return;
         switch (e.key) {
             case 'ArrowLeft':
                 e.preventDefault();
@@ -508,6 +504,14 @@
             }
         } catch (_) {}
         return null;
+    }
+
+    function readTheme() {
+        try {
+            const value = localStorage.getItem(THEME_KEY);
+            if (value === 'light' || value === 'dark') return value;
+        } catch (_) {}
+        return 'auto';
     }
 
     function savePanelPosition() {
@@ -642,6 +646,7 @@
 
         const host = document.createElement('div');
         host.id = 'radiko-seek-enhancer-host-v44';
+        host.dataset.theme = panelTheme;
         host.style.cssText = [
             'all:initial',
             'position:fixed',
@@ -661,8 +666,26 @@
         const shadow = host.attachShadow({ mode: 'open' });
         const style = document.createElement('style');
         style.textContent = `
-            :host { all: initial; }
+            :host {
+                all: initial;
+                --r-scheme: light;
+                --r-bg: #fff; --r-fg: #222; --r-surface: #f5f5f5;
+                --r-hover: #e9e9e9; --r-border: #737373; --r-focus: #005fcc;
+            }
+            :host([data-theme="dark"]) {
+                --r-scheme: dark;
+                --r-bg: #202124; --r-fg: #f1f3f4; --r-surface: #303236;
+                --r-hover: #414349; --r-border: #a2a4aa; --r-focus: #8ac7ff;
+            }
+            @media (prefers-color-scheme: dark) {
+                :host([data-theme="auto"]) {
+                    --r-scheme: dark;
+                    --r-bg: #202124; --r-fg: #f1f3f4; --r-surface: #303236;
+                    --r-hover: #414349; --r-border: #a2a4aa; --r-focus: #8ac7ff;
+                }
+            }
             .box {
+                color-scheme: var(--r-scheme);
                 display: flex;
                 align-items: center;
                 flex-wrap: wrap;
@@ -670,40 +693,48 @@
                 box-sizing: border-box;
                 padding: 6px;
                 border-radius: 6px;
-                background: rgba(24,24,24,.92);
+                background: var(--r-bg);
+                color: var(--r-fg);
                 box-shadow: 0 2px 10px rgba(0,0,0,.35);
                 font: 12px/1.2 sans-serif;
-                white-space: nowrap;
                 max-width: calc(100vw - 24px);
                 max-height: calc(100vh - 24px);
                 overflow: auto;
             }
-            .label {
-                color: #bbb;
-                margin: 0 3px 0 1px;
-                font-size: 10px;
-            }
-            button {
-                appearance: none;
+            button, select {
                 box-sizing: border-box;
-                border: 1px solid #666;
+                border: 1px solid var(--r-border);
                 border-radius: 4px;
-                background: #333;
-                color: #fff;
+                background: var(--r-surface);
+                color: var(--r-fg);
                 padding: 4px 7px;
                 margin: 0;
                 cursor: pointer;
                 font: inherit;
                 line-height: 1.2;
+                min-height: 28px;
+                max-width: 100%;
             }
-            button:hover { background: #444; }
+            button { appearance: none; white-space: nowrap; }
+            button:hover { background: var(--r-hover); }
+            .theme-control { display: inline-flex; align-items: center; gap: 3px; }
+            .box :focus-visible { outline: 3px solid var(--r-focus); outline-offset: 1px; }
             .drag-handle { cursor: grab; touch-action: none; user-select: none; }
             .drag-handle.dragging { cursor: grabbing; }
             .position-reset[hidden] { display: none; }
+            @media (forced-colors: active) {
+                :host, :host([data-theme]) {
+                    --r-bg: Canvas; --r-fg: CanvasText; --r-surface: ButtonFace;
+                    --r-hover: ButtonFace; --r-border: ButtonText; --r-focus: Highlight;
+                }
+                .box { border: 1px solid CanvasText; box-shadow: none; }
+            }
         `;
 
         const box = document.createElement('div');
         box.className = 'box';
+        box.setAttribute('role', 'group');
+        box.setAttribute('aria-label', 'radiko シーク操作');
 
         const handle = document.createElement('button');
         handle.type = 'button';
@@ -727,6 +758,7 @@
             b.type = 'button';
             b.textContent = text;
             b.title = title;
+            b.setAttribute('aria-label', Math.abs(delta) + '秒' + (delta < 0 ? '戻る' : '進む'));
             b.addEventListener('click', e => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -741,6 +773,27 @@
         reset.textContent = '位置リセット';
         reset.hidden = true;
         box.appendChild(reset);
+
+        const themeLabel = document.createElement('label');
+        themeLabel.className = 'theme-control';
+        themeLabel.textContent = '表示 ';
+        const theme = document.createElement('select');
+        theme.className = 'theme-select';
+        theme.setAttribute('aria-label', '操作パネルの表示テーマ');
+        for (const [value, label] of [['auto', '自動'], ['light', 'ライト'], ['dark', 'ダーク']]) {
+            const opt = document.createElement('option');
+            opt.value = value;
+            opt.textContent = label;
+            theme.appendChild(opt);
+        }
+        theme.value = panelTheme;
+        theme.addEventListener('change', () => {
+            panelTheme = theme.value;
+            host.dataset.theme = panelTheme;
+            try { localStorage.setItem(THEME_KEY, panelTheme); } catch (_) {}
+        });
+        themeLabel.appendChild(theme);
+        box.appendChild(themeLabel);
 
         shadow.append(style, box);
         document.body.appendChild(host);
@@ -767,7 +820,7 @@
             attachSeekBar();
         }, 2000);
 
-        log('v4.5 initialized');
+        log('v4.6 initialized');
     }
 
     if (document.readyState === 'loading') {

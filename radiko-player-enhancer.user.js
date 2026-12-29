@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         radiko スキップ操作拡張（10ボタン）
 // @namespace    https://github.com/imagawatatsuya/radiko-player-enhancer
-// @version      1.1.0
+// @version      1.2.0
 // @description  radikoプレイヤーUIの下に指定秒数スキップする大きめボタン、キー割り当て設定、音量キー操作、音量記憶を追加します
 // @author       hetima / modified
 // @match        *://radiko.jp/*
@@ -53,6 +53,9 @@
     var STORAGE_KEY = 'radiko_skip_options_v1';
     var VOLUME_STORAGE_KEY = 'radiko_skip_last_volume_v1';
     var POSITION_STORAGE_KEY = 'radiko_skip_panel_position_v1';
+    var THEME_STORAGE_KEY = 'radiko_skip_panel_theme_v1';
+    var panelTheme = readTheme();
+    var modalReturnFocus = null;
 
 
     var DEFAULT_OPTIONS = {
@@ -173,6 +176,9 @@
 
     function createSkipUI(wrap) {
         wrap.innerHTML = '';
+        wrap.setAttribute('role', 'group');
+        wrap.setAttribute('aria-label', 'radiko スキップ操作');
+        wrap.dataset.theme = panelTheme;
 
         var main = document.createElement('div');
         main.className = 'my-skip-main';
@@ -208,6 +214,7 @@
 
         positionControls.appendChild(handle);
         positionControls.appendChild(resetPosition);
+        positionControls.appendChild(createThemeControl());
         topLine.appendChild(leftLabel);
         topLine.appendChild(positionControls);
         topLine.appendChild(rightLabel);
@@ -229,6 +236,9 @@
             button.type = 'button';
             button.className = 'my-skip-button';
             button.textContent = label;
+            button.setAttribute('aria-label', (Math.abs(val) >= 60 ?
+                Math.abs(val) / 60 + '分' : Math.abs(val) + '秒') +
+                (val < 0 ? '戻る' : '進む'));
 
             if (val < 0) {
                 button.classList.add('my-skip-back');
@@ -264,6 +274,37 @@
         main.appendChild(bottomRow);
 
         wrap.appendChild(main);
+    }
+
+    function readTheme() {
+        try {
+            var value = localStorage.getItem(THEME_STORAGE_KEY);
+            if (value === 'light' || value === 'dark') return value;
+        } catch (e) {}
+        return 'auto';
+    }
+
+    function createThemeControl() {
+        var label = document.createElement('label');
+        label.className = 'my-skip-theme-control';
+        label.textContent = '表示 ';
+        var select = document.createElement('select');
+        select.className = 'my-skip-theme-select';
+        select.setAttribute('aria-label', '操作パネルの表示テーマ');
+        [['auto', '自動'], ['light', 'ライト'], ['dark', 'ダーク']].forEach(function (item) {
+            var opt = document.createElement('option');
+            opt.value = item[0];
+            opt.textContent = item[1];
+            select.appendChild(opt);
+        });
+        select.value = panelTheme;
+        select.addEventListener('change', function () {
+            panelTheme = select.value;
+            panelWrap.dataset.theme = panelTheme;
+            try { localStorage.setItem(THEME_STORAGE_KEY, panelTheme); } catch (e) {}
+        });
+        label.appendChild(select);
+        return label;
     }
 
     function loadPanelPosition() {
@@ -859,8 +900,8 @@
     function setupKeyboard() {
         document.addEventListener('keydown', function (event) {
             if (!options.keyboardEnabled) return;
-            if (panelDrag || (event.target.closest && event.target.closest('.my-skip-position-controls'))) return;
-            if (isTypingTarget(event.target)) return;
+            if (panelDrag || document.getElementById('my-skip-modal-overlay')) return;
+            if (event.defaultPrevented || event.composedPath().some(isInteractiveTarget)) return;
             if (event.altKey || event.metaKey) return;
 
             var keyId = getKeyId(event);
@@ -874,6 +915,7 @@
             event.stopPropagation();
 
             if (action === 'playpause') {
+                if (event.repeat) return;
                 togglePlayPause();
                 flashKeyHint(keyId, '再生/停止');
                 return;
@@ -929,35 +971,34 @@
         return '';
     }
 
-    function isTypingTarget(target) {
-        if (!target) return false;
-
-        var tag = String(target.tagName || '').toLowerCase();
-
-        if (tag === 'input') return true;
-        if (tag === 'textarea') return true;
-        if (tag === 'select') return true;
-        if (target.isContentEditable) return true;
-
-        return false;
+    function isInteractiveTarget(target) {
+        return !!target && (target.isContentEditable || target.matches &&
+            target.matches('button, a, input, textarea, select, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="slider"], [role="textbox"], [role="combobox"], [role="checkbox"], [role="menuitem"], [role="radio"], [role="tab"], [role="switch"], [role="listbox"]'));
     }
 
     function openOptionsModal() {
         closeOptionsModal();
+        modalReturnFocus = document.querySelector('.my-skip-setting-button');
 
-        var overlay = document.createElement('div');
+        var overlay = document.createElement('dialog');
         overlay.className = 'my-skip-modal-overlay';
         overlay.id = 'my-skip-modal-overlay';
+        overlay.dataset.theme = panelTheme;
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-labelledby', 'my-skip-modal-title');
+        overlay.setAttribute('aria-describedby', 'my-skip-modal-desc');
 
         var modal = document.createElement('div');
         modal.className = 'my-skip-modal';
 
         var title = document.createElement('div');
         title.className = 'my-skip-modal-title';
+        title.id = 'my-skip-modal-title';
         title.textContent = 'キー割り当て設定';
 
         var desc = document.createElement('div');
         desc.className = 'my-skip-modal-desc';
+        desc.id = 'my-skip-modal-desc';
         desc.textContent = '矢印キー / Ctrl+矢印 / Shift+矢印 に、移動時間・音量・再生/停止を割り当てできます。';
 
         var enableRow = document.createElement('label');
@@ -1024,6 +1065,7 @@
             var select = document.createElement('select');
             select.className = 'my-skip-select';
             select.dataset.keyId = row.id;
+            select.setAttribute('aria-label', row.keyLabel + ' の動作');
 
             MOVE_OPTIONS.forEach(function (move) {
                 var opt = document.createElement('option');
@@ -1052,6 +1094,7 @@
             resetOne.type = 'button';
             resetOne.className = 'my-skip-small-button';
             resetOne.textContent = 'リセット';
+            resetOne.setAttribute('aria-label', row.keyLabel + ' の割り当てをリセット');
             resetOne.addEventListener('click', function () {
                 draftKeymap[row.id] = DEFAULT_OPTIONS.keymap[row.id];
                 select.value = String(DEFAULT_OPTIONS.keymap[row.id]);
@@ -1128,6 +1171,13 @@
 
         overlay.appendChild(modal);
         document.body.appendChild(overlay);
+        if (typeof overlay.showModal === 'function') {
+            overlay.showModal();
+        } else {
+            overlay.setAttribute('open', '');
+            overlay.setAttribute('role', 'dialog');
+        }
+        enableInput.focus();
 
         overlay.addEventListener('click', function (event) {
             if (event.target === overlay) {
@@ -1135,20 +1185,43 @@
             }
         }, false);
 
-        document.addEventListener('keydown', closeModalByEsc, true);
+        document.addEventListener('keydown', handleModalKey, true);
+        overlay.addEventListener('cancel', function (event) {
+            event.preventDefault();
+            closeOptionsModal();
+        });
     }
 
-    function closeModalByEsc(event) {
+    function handleModalKey(event) {
         if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
             closeOptionsModal();
+        } else if (event.key === 'Tab') {
+            var overlay = document.getElementById('my-skip-modal-overlay');
+            if (!overlay) return;
+            var controls = overlay.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled])');
+            var first = controls[0];
+            var last = controls[controls.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
         }
     }
 
     function closeOptionsModal() {
         var old = document.getElementById('my-skip-modal-overlay');
-        if (old) old.remove();
-
-        document.removeEventListener('keydown', closeModalByEsc, true);
+        if (old) {
+            if (typeof old.close === 'function' && old.open) old.close();
+            old.remove();
+            if (modalReturnFocus && modalReturnFocus.isConnected) modalReturnFocus.focus();
+        }
+        modalReturnFocus = null;
+        document.removeEventListener('keydown', handleModalKey, true);
     }
 
     function updatePreviewText(table) {
@@ -1165,9 +1238,8 @@
     }
 
     function refreshSkipUI() {
-        var wrap = document.querySelector('.my-skip-buttons');
-        if (!wrap) return;
-        createSkipUI(wrap);
+        var hint = document.querySelector('.my-skip-hint');
+        if (hint) hint.textContent = getKeyboardHintText();
     }
 
     function getKeyboardHintText() {
@@ -1679,6 +1751,139 @@
     .my-skip-hint {
         font-size: 11px;
     }
+}
+
+/* The themes are scoped to the extension, not the radiko player. */
+.my-skip-buttons, .my-skip-modal-overlay {
+    color-scheme: light;
+    --r-bg: #fff;
+    --r-fg: #222;
+    --r-muted: #555;
+    --r-surface: #f5f5f5;
+    --r-hover: #e9e9e9;
+    --r-border: #737373;
+    --r-accent: #a91d46;
+    --r-action: #a91d46;
+    --r-forward: #b5224c;
+    --r-action-text: #fff;
+    --r-focus: #005fcc;
+}
+.my-skip-buttons[data-theme="dark"], .my-skip-modal-overlay[data-theme="dark"] {
+    color-scheme: dark;
+    --r-bg: #202124;
+    --r-fg: #f1f3f4;
+    --r-muted: #c6c8cc;
+    --r-surface: #303236;
+    --r-hover: #414349;
+    --r-border: #a2a4aa;
+    --r-accent: #ffa4bb;
+    --r-action: #97193b;
+    --r-forward: #a91d46;
+    --r-action-text: #fff;
+    --r-focus: #8ac7ff;
+}
+@media (prefers-color-scheme: dark) {
+    .my-skip-buttons[data-theme="auto"], .my-skip-modal-overlay[data-theme="auto"] {
+        color-scheme: dark;
+        --r-bg: #202124;
+        --r-fg: #f1f3f4;
+        --r-muted: #c6c8cc;
+        --r-surface: #303236;
+        --r-hover: #414349;
+        --r-border: #a2a4aa;
+        --r-accent: #ffa4bb;
+        --r-action: #97193b;
+        --r-forward: #a91d46;
+        --r-action-text: #fff;
+        --r-focus: #8ac7ff;
+    }
+}
+.my-skip-buttons, .my-skip-buttons.my-skip-floating, .my-skip-main, .my-skip-modal {
+    background: var(--r-bg);
+    color: var(--r-fg);
+}
+.my-skip-direction-line, .my-skip-position-controls, .my-skip-bottom-row, .my-skip-modal-footer {
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.my-skip-direction-line, .my-skip-modal-title, .my-skip-hint-flash {
+    color: var(--r-accent);
+}
+.my-skip-hint, .my-skip-modal-desc, .my-skip-colon, .my-skip-key-label, .my-skip-note {
+    color: var(--r-muted);
+    opacity: 1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.my-skip-hint { flex-basis: 180px; overflow: visible; }
+.my-skip-hint.my-skip-hint-flash { color: var(--r-accent); }
+.my-skip-buttons button, .my-skip-modal button, .my-skip-buttons select, .my-skip-modal select {
+    box-sizing: border-box;
+    min-height: 28px;
+    max-width: 100%;
+    color: var(--r-fg);
+    border: 1px solid var(--r-border);
+    background: var(--r-surface);
+}
+.my-skip-buttons button:hover, .my-skip-modal button:hover { background: var(--r-hover); filter: none; }
+.my-skip-buttons .my-skip-button, .my-skip-modal .my-skip-save-button {
+    background: var(--r-action);
+    color: var(--r-action-text);
+    border: 1px solid var(--r-border);
+}
+.my-skip-buttons .my-skip-forward { background: var(--r-forward); }
+.my-skip-buttons .my-skip-button:hover, .my-skip-modal .my-skip-save-button:hover {
+    background: var(--r-action);
+    text-decoration: underline;
+}
+.my-skip-theme-control { display: inline-flex; align-items: center; gap: 4px; color: var(--r-fg); }
+.my-skip-theme-select { font: inherit; border-radius: 5px; padding: 3px; }
+.my-skip-buttons :focus-visible, .my-skip-modal :focus-visible {
+    outline: 3px solid var(--r-focus);
+    outline-offset: 2px;
+}
+.my-skip-modal-overlay {
+    margin: 0;
+    border: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    padding: 8px;
+}
+.my-skip-modal-overlay::backdrop { background: transparent; }
+.my-skip-modal-overlay:not([open]) { display: none; }
+.my-skip-modal { max-width: 100%; max-height: 100%; padding: 16px; }
+.my-skip-key-table { grid-template-columns: minmax(0, 1fr); }
+.my-skip-key-row {
+    grid-template-columns: 84px 18px minmax(0, 1fr) 110px 76px;
+    background: var(--r-bg);
+    border-color: var(--r-border);
+}
+.my-skip-key-name { color: var(--r-fg); }
+.my-skip-key-row.my-skip-unassigned { opacity: 1; }
+.my-skip-enable-row { background: var(--r-surface); border-color: var(--r-border); flex-wrap: wrap; }
+.my-skip-enable-row input { accent-color: var(--r-action); }
+.my-skip-default-badge { color: var(--r-accent); background: var(--r-bg); border-color: var(--r-accent); }
+.my-skip-select { min-width: 0; font: inherit; }
+.my-skip-modal-button { min-width: 0; padding: 4px 12px; }
+@media (max-width: 520px) {
+    .my-skip-key-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .my-skip-colon, .my-skip-key-name { display: none; }
+    .my-skip-key-label { grid-column: 1 / -1; grid-row: 1; }
+    .my-skip-key-row select { grid-column: 1; grid-row: 2; }
+    .my-skip-small-button { grid-column: 2; grid-row: 2; }
+    .my-skip-buttons, .my-skip-main { padding: 6px; }
+}
+@media (forced-colors: active) {
+    .my-skip-buttons, .my-skip-buttons[data-theme], .my-skip-modal-overlay, .my-skip-modal-overlay[data-theme] {
+        --r-bg: Canvas; --r-fg: CanvasText; --r-muted: CanvasText;
+        --r-surface: ButtonFace; --r-hover: ButtonFace; --r-border: ButtonText;
+        --r-accent: CanvasText; --r-action: ButtonFace; --r-forward: ButtonFace;
+        --r-action-text: ButtonText; --r-focus: Highlight;
+    }
+    .my-skip-buttons, .my-skip-modal { border: 1px solid CanvasText; box-shadow: none; }
+    .my-skip-modal-overlay::backdrop { background: Canvas; }
 }
 `;
 
