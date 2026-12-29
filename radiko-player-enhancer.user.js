@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         radiko skip
+// @name         radiko スキップ操作拡張（10ボタン）
 // @namespace    https://github.com/imagawatatsuya/radiko-player-enhancer
-// @version      1.0.0
+// @version      1.1.0
 // @description  radikoプレイヤーUIの下に指定秒数スキップする大きめボタン、キー割り当て設定、音量キー操作、音量記憶を追加します
 // @author       hetima / modified
 // @match        *://radiko.jp/*
@@ -16,6 +16,11 @@
 
 (function () {
     'use strict';
+
+    // Both variants use the same shortcut keys. Never activate both on one page.
+    var page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    if (page.__radikoEnhancerActive) return;
+    page.__radikoEnhancerActive = 'skip-controller';
 
     /*
         radiko skip 改訂版
@@ -47,6 +52,7 @@
 
     var STORAGE_KEY = 'radiko_skip_options_v1';
     var VOLUME_STORAGE_KEY = 'radiko_skip_last_volume_v1';
+    var POSITION_STORAGE_KEY = 'radiko_skip_panel_position_v1';
 
 
     var DEFAULT_OPTIONS = {
@@ -117,6 +123,9 @@
 
     var options = loadOptions();
     var initialized = false;
+    var panelWrap = null;
+    var panelPosition = loadPanelPosition();
+    var panelDrag = null;
 
     var _restoreTimers = [];
     var _lastUserVolumeSet = 0;
@@ -155,7 +164,10 @@
         var wrap = getSkipButtons();
         if (!wrap) return;
 
+        panelWrap = wrap;
         createSkipUI(wrap);
+        setupPanelMovement();
+        if (panelPosition) placeFloating(panelPosition.x, panelPosition.y);
         scheduleRestoreVolume('initUI');
     }
 
@@ -176,7 +188,28 @@
         rightLabel.className = 'my-skip-direction my-skip-right-label';
         rightLabel.textContent = 'すすむ →';
 
+        var positionControls = document.createElement('div');
+        positionControls.className = 'my-skip-position-controls';
+
+        var handle = document.createElement('button');
+        handle.type = 'button';
+        handle.className = 'my-skip-drag-handle';
+        handle.textContent = '⠿ 移動';
+        handle.title = 'ドラッグで移動（キーボード：矢印キー）';
+        handle.setAttribute('aria-label', '操作パネルを移動。ドラッグまたは矢印キー');
+        handle.addEventListener('pointerdown', startPanelDrag);
+        handle.addEventListener('keydown', movePanelByKey);
+
+        var resetPosition = document.createElement('button');
+        resetPosition.type = 'button';
+        resetPosition.className = 'my-skip-position-reset';
+        resetPosition.textContent = '位置をリセット';
+        resetPosition.addEventListener('click', resetPanelPosition);
+
+        positionControls.appendChild(handle);
+        positionControls.appendChild(resetPosition);
         topLine.appendChild(leftLabel);
+        topLine.appendChild(positionControls);
         topLine.appendChild(rightLabel);
 
         var buttonRow = document.createElement('div');
@@ -231,6 +264,157 @@
         main.appendChild(bottomRow);
 
         wrap.appendChild(main);
+    }
+
+    function loadPanelPosition() {
+        try {
+            var value = JSON.parse(localStorage.getItem(POSITION_STORAGE_KEY));
+            if (value && typeof value.x === 'number' && typeof value.y === 'number' &&
+                Number.isFinite(value.x) && Number.isFinite(value.y)) {
+                return { x: value.x, y: value.y };
+            }
+        } catch (e) {
+        }
+        return null;
+    }
+
+    function savePanelPosition() {
+        try {
+            if (panelPosition) localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(panelPosition));
+            else localStorage.removeItem(POSITION_STORAGE_KEY);
+        } catch (e) {
+        }
+    }
+
+    function placeFloating(x, y) {
+        if (!panelWrap) return null;
+        panelWrap.classList.add('my-skip-floating');
+        // Use the viewport, independent of the player's stacking/overflow contexts.
+        if (panelWrap.parentNode !== document.body) document.body.appendChild(panelWrap);
+        var rect = panelWrap.getBoundingClientRect();
+        var position = {
+            x: Math.round(clamp(x, 8, Math.max(8, document.documentElement.clientWidth - rect.width - 8))),
+            y: Math.round(clamp(y, 8, Math.max(8, document.documentElement.clientHeight - rect.height - 8)))
+        };
+        panelWrap.style.left = position.x + 'px';
+        panelWrap.style.top = position.y + 'px';
+        return position;
+    }
+
+    function dockPanel() {
+        if (!panelWrap) return;
+        panelWrap.classList.remove('my-skip-floating');
+        panelWrap.style.removeProperty('left');
+        panelWrap.style.removeProperty('top');
+        var playerArea = document.querySelector('#stream-player');
+        if (playerArea) playerArea.appendChild(panelWrap);
+        else panelWrap.remove();
+    }
+
+    function resetPanelPosition() {
+        finishPanelDrag(false);
+        panelPosition = null;
+        savePanelPosition();
+        dockPanel();
+        var handle = panelWrap && panelWrap.querySelector('.my-skip-drag-handle');
+        if (handle) handle.focus({ preventScroll: true });
+    }
+
+    function startPanelDrag(event) {
+        if (panelDrag || event.button !== 0 || event.isPrimary === false) return;
+        event.preventDefault();
+        event.stopPropagation();
+        var rect = panelWrap.getBoundingClientRect();
+        var grip = event.currentTarget.getBoundingClientRect();
+        panelDrag = {
+            id: event.pointerId, handle: event.currentTarget,
+            startX: event.clientX, startY: event.clientY,
+            offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top,
+            gripX: event.clientX - grip.left, gripY: event.clientY - grip.top,
+            moving: false, position: null
+        };
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch (e) {}
+    }
+
+    function movePanelDrag(event) {
+        var drag = panelDrag;
+        if (!drag || event.pointerId !== drag.id) return;
+        if (event.pointerType === 'mouse' && event.buttons === 0) {
+            finishPanelDrag(true);
+            return;
+        }
+        if (!drag.moving && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!drag.moving) {
+            drag.moving = true;
+            document.documentElement.classList.add('my-skip-panel-dragging');
+            if (!panelWrap.classList.contains('my-skip-floating')) {
+                placeFloating(event.clientX - drag.offsetX, event.clientY - drag.offsetY);
+                // The floating panel can be narrower than the docked panel.
+                // Keep the grabbed part of the handle under the pointer.
+                var rect = panelWrap.getBoundingClientRect();
+                var grip = drag.handle.getBoundingClientRect();
+                drag.offsetX = grip.left - rect.left + drag.gripX;
+                drag.offsetY = grip.top - rect.top + drag.gripY;
+                try { drag.handle.setPointerCapture(drag.id); } catch (e) {}
+            }
+        }
+        drag.position = placeFloating(event.clientX - drag.offsetX, event.clientY - drag.offsetY);
+    }
+
+    function finishPanelDrag(commit) {
+        var drag = panelDrag;
+        if (!drag) return;
+        panelDrag = null;
+        document.documentElement.classList.remove('my-skip-panel-dragging');
+        try { if (drag.handle.hasPointerCapture(drag.id)) drag.handle.releasePointerCapture(drag.id); } catch (e) {}
+        if (!drag.moving) return;
+        if (commit && drag.position) {
+            panelPosition = drag.position;
+            savePanelPosition();
+        } else if (panelPosition) {
+            placeFloating(panelPosition.x, panelPosition.y);
+        } else {
+            dockPanel();
+        }
+    }
+
+    function movePanelByKey(event) {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        var delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+        if (!delta) return;
+        event.preventDefault();
+        event.stopPropagation();
+        var rect = panelWrap.getBoundingClientRect();
+        var step = event.shiftKey ? 50 : 10;
+        panelPosition = placeFloating(rect.left + delta[0] * step, rect.top + delta[1] * step);
+        savePanelPosition();
+        event.currentTarget.focus({ preventScroll: true });
+    }
+
+    function setupPanelMovement() {
+        document.addEventListener('pointermove', movePanelDrag, { capture: true, passive: false });
+        document.addEventListener('pointerup', function (event) {
+            if (!panelDrag || panelDrag.id !== event.pointerId) return;
+            event.preventDefault();
+            event.stopPropagation();
+            finishPanelDrag(true);
+        }, true);
+        document.addEventListener('pointercancel', function (event) {
+            if (panelDrag && panelDrag.id === event.pointerId) finishPanelDrag(false);
+        }, true);
+        window.addEventListener('blur', function () { finishPanelDrag(false); });
+        window.addEventListener('resize', function () {
+            if (panelDrag) finishPanelDrag(false);
+            if (panelPosition) placeFloating(panelPosition.x, panelPosition.y);
+        });
+        // The player's DOM may be replaced on a program change.
+        new MutationObserver(function () {
+            if (!panelWrap || panelWrap.isConnected) return;
+            if (panelPosition) placeFloating(panelPosition.x, panelPosition.y);
+            else if (document.querySelector('#stream-player')) dockPanel();
+        }).observe(document.body, { childList: true, subtree: true });
     }
 
     /*
@@ -675,6 +859,7 @@
     function setupKeyboard() {
         document.addEventListener('keydown', function (event) {
             if (!options.keyboardEnabled) return;
+            if (panelDrag || (event.target.closest && event.target.closest('.my-skip-position-controls'))) return;
             if (isTypingTarget(event.target)) return;
             if (event.altKey || event.metaKey) return;
 
@@ -1134,6 +1319,57 @@
     box-sizing: border-box;
     padding: 8px 12px 10px;
     background: rgba(255, 255, 255, 0.04);
+}
+
+.my-skip-buttons.my-skip-floating {
+    position: fixed;
+    z-index: 999998;
+    width: min(980px, calc(100vw - 16px));
+    max-height: calc(100vh - 16px);
+    overflow: auto;
+    padding: 0;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 3px 14px rgba(0, 0, 0, 0.28);
+}
+
+.my-skip-position-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.my-skip-drag-handle,
+.my-skip-position-reset {
+    appearance: none;
+    border: 1px solid #c72452;
+    border-radius: 6px;
+    padding: 4px 9px;
+    background: #fff;
+    color: #c72452;
+    font: inherit;
+    white-space: nowrap;
+}
+
+.my-skip-drag-handle {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.my-skip-position-reset {
+    display: none;
+    cursor: pointer;
+}
+
+.my-skip-floating .my-skip-position-reset {
+    display: inline-block;
+}
+
+.my-skip-panel-dragging,
+.my-skip-panel-dragging * {
+    user-select: none !important;
+    cursor: grabbing !important;
 }
 
 .my-skip-main {
